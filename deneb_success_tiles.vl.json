@@ -1,0 +1,24 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "data": {"name": "dataset"},
+  "width": 300,
+  "height": 40,
+  "padding": 1,
+  "autosize": "none",
+  "transform": [
+    {"calculate": "indexof(['Last 7 days', 'Last 30 days', 'Since go-live'], datum['PeriodName'])", "as": "i"},
+    {"calculate": "4 + datum.i * 97.3333", "as": "x1"},
+    {"calculate": "datum.x1 + 97.3333", "as": "x2"},
+    {"calculate": "datum.x1 + 48.6667", "as": "xm"},
+    {"calculate": "4", "as": "y1"},
+    {"calculate": "36", "as": "y2"},
+    {"calculate": "20", "as": "ym"},
+    {"calculate": "datum['__selected__'] === 'on' || (datum['__selected__'] !== 'off' && datum.i === 2)", "as": "on"}
+  ],
+  "layer": [
+    {"data": {"values": [{}]}, "transform": [], "mark": {"type": "rect", "cornerRadius": 10, "fill": "#F1F4FE"}, "encoding": {"x": {"value": 0}, "x2": {"value": 300}, "y": {"value": 0}, "y2": {"value": 40}}},
+    {"mark": {"type": "rect", "cornerRadius": 7, "cursor": "pointer"}, "encoding": {"x": {"field": "x1", "type": "quantitative", "scale": {"domain": [0, 300], "nice": false, "zero": false}, "axis": null}, "x2": {"field": "x2"}, "y": {"field": "y1", "type": "quantitative", "scale": {"domain": [0, 40], "nice": false, "zero": false}, "axis": null}, "y2": {"field": "y2"}, "fill": {"condition": {"test": "datum.on", "value": "#2F55C7"}, "value": "transparent"}}},
+    {"mark": {"type": "text", "fontSize": 12, "fontWeight": 600, "cursor": "pointer", "baseline": "middle"}, "encoding": {"x": {"field": "xm", "type": "quantitative", "scale": {"domain": [0, 300], "nice": false, "zero": false}, "axis": null}, "y": {"field": "ym", "type": "quantitative", "scale": {"domain": [0, 40], "nice": false, "zero": false}, "axis": null}, "text": {"field": "PeriodName"}, "color": {"condition": {"test": "datum.on", "value": "#FFFFFF"}, "value": "#14193A"}}}
+  ],
+  "config": {"font": "Segoe UI", "background": null, "view": {"stroke": null}}
+}

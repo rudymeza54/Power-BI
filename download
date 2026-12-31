@@ -1,0 +1,525 @@
+// NURSING ACTION QUEUE - Power BI measures
+// How to add: load nursing_raq_synthetic_data.xlsx, create the relationships on its ReadMe sheet,
+// open DAX query view, paste this whole file, Run, then "Update model with changes".
+// The result grid should match the workbook's Checks sheet.
+//
+// PAGE MAP (1280 wide). Every page: 212 px left rail in #172A6E holding the page navigator and slicers.
+// Slicers: DimDepartment[Area] (single select), DimDepartment[DepartmentName], DimNurse[NurseName]. Sync them across pages.
+//  Triage board   HTML Content: [HTML Triage Header], [HTML KPI Band], [HTML Triage Board]
+//                 Everyone / Next 10 / Table buttons = three bookmarks: [HTML Triage Board], [HTML Next 10 Board],
+//                 [HTML Queue Table]. Optional native table instead: sort by [Work Order], color [Due Text] with [Due Color]
+//                 Easier than bookmarks: deneb_view_toggle.vl.json plus one visual that switches. Modeling > New table:
+//                   DimView = DATATABLE ( "ViewSort", INTEGER, "ViewName", STRING, { { 1, "Everyone" }, { 2, "Next 10" }, { 3, "Table" } } )
+//                 then add this as a new measure (kept as a comment because it needs DimView first):
+//                   HTML Triage View = SWITCH ( SELECTEDVALUE ( DimView[ViewName], "Everyone" ), "Next 10", [HTML Next 10 Board], "Table", [HTML Queue Table], [HTML Triage Board] )
+//  Team load      HTML Content: [HTML Team Header], [HTML Department Tiles], [HTML Nurse Load]
+//                 HTML Content: [HTML Waiting Status]
+//  Success        Extra slicers: DimNurse[Shift]; button slicer on DimPeriod[PeriodName] (single select)
+//                 HTML Content: [HTML Success Header], [HTML Success Hero]
+//                 Deneb: deneb_success_tiles.vl.json with DimSuccessMeasure[MeasureName], [MeasureSort], [Tile Value], [Tile Detail].
+//                 Turn on cross-filtering in Deneb so a click drives the other two visuals.
+//                 HTML Content: [HTML Success by Department]
+//  NurseName slicers: add a visual filter, [Patients] is not blank (first two pages) or [Visits] is not blank (Success).
+
+DEFINE
+// ---------- queue ----------
+MEASURE 'Settings'[Patients] = COUNTROWS ( FactQueue )
+MEASURE 'Settings'[Overdue Actions] = SUM ( FactQueue[IsOverdue] )
+MEASURE 'Settings'[Overdue Share] = DIVIDE ( [Overdue Actions], [Patients] )
+MEASURE 'Settings'[Nurses On Now] = DISTINCTCOUNT ( FactQueue[NurseKey] )
+MEASURE 'Settings'[Patients per Nurse] = DIVIDE ( [Patients], [Nurses On Now] )
+MEASURE 'Settings'[Longest Wait Min] = MAX ( FactQueue[MinutesInQueue] )
+MEASURE 'Settings'[Overdue in Next 10] =
+    // first 10 of whatever is filtered, so a nurse filter gives that nurse's next 10
+    SUMX ( TOPN ( 10, FactQueue, RELATED ( DimPriority[PriorityNo] ), ASC, FactQueue[MinutesToDue], ASC, FactQueue[VisitNo], ASC ), FactQueue[IsOverdue] )
+
+MEASURE 'Settings'[On Time Patients] = [Patients] - [Overdue Actions]
+
+// ---------- native table on the triage board ----------
+MEASURE 'Settings'[Work Order] =
+    // same order as the board: priority, then due soonest, then visit number
+    VAR _v = SELECTEDVALUE ( FactQueue[VisitNo] )
+    VAR _k = MINX ( FactQueue, RELATED ( DimPriority[PriorityNo] ) * 1000000 + FactQueue[MinutesToDue] )
+    RETURN
+        IF (
+            NOT ISBLANK ( _v ),
+            COUNTROWS (
+                FILTER (
+                    ALLSELECTED ( FactQueue ),
+                    VAR _k2 = RELATED ( DimPriority[PriorityNo] ) * 1000000 + FactQueue[MinutesToDue]
+                    RETURN _k2 < _k || ( _k2 = _k && FactQueue[VisitNo] < _v )
+                )
+            ) + 1
+        )
+MEASURE 'Settings'[Due Text] =
+    VAR _d = SELECTEDVALUE ( FactQueue[MinutesToDue] )
+    VAR _a = ABS ( _d )
+    VAR _t = SWITCH ( TRUE (), _a < 100, FORMAT ( _a, "0" ) & " min", _a < 2880, FORMAT ( _a / 60, "0.0" ) & " hr", FORMAT ( _a / 1440, "0.0" ) & " days" )
+    RETURN
+        SWITCH ( TRUE (), ISBLANK ( _d ), BLANK (), _d < 0, "overdue " & _t, _d = 0, "due now", "due in " & _t )
+MEASURE 'Settings'[Due Color] = IF ( SELECTEDVALUE ( FactQueue[MinutesToDue] ) < 0, "#C2331B", "#14193A" )
+
+// ---------- success: base measures (respect DimDate) ----------
+MEASURE 'Settings'[Visits] = COUNTROWS ( FactVisit )
+MEASURE 'Settings'[Patients Seen] = CALCULATE ( COUNTROWS ( FactVisit ), KEEPFILTERS ( FactVisit[LeftBeforeCare] = 0 ) )
+MEASURE 'Settings'[Time to First Action Min] =
+    CALCULATE (
+        MEDIAN ( FactVisit[MinutesToFirstAction] ),
+        KEEPFILTERS ( DimPriority[PriorityNo] <= 3 ),
+        KEEPFILTERS ( FactVisit[LeftBeforeCare] = 0 )
+    )
+MEASURE 'Settings'[Seen P1-P3] = CALCULATE ( [Patients Seen], KEEPFILTERS ( DimPriority[PriorityNo] <= 3 ) )
+MEASURE 'Settings'[Seen Within Target] = DIVIDE ( SUM ( FactVisit[MetTarget] ), [Patients Seen] )
+MEASURE 'Settings'[Return Base] = CALCULATE ( [Patients Seen], KEEPFILTERS ( FactVisit[ReturnWindowClosed] = 1 ) )
+MEASURE 'Settings'[72h Returns] = DIVIDE ( SUM ( FactVisit[ReturnedWithin72h] ), [Return Base] )
+MEASURE 'Settings'[Left Before Care] = DIVIDE ( SUM ( FactVisit[LeftBeforeCare] ), [Visits] )
+MEASURE 'Settings'[Staffing Coverage] = DIVIDE ( SUM ( FactStaffing[RNHoursWorked] ), SUM ( FactStaffing[RNHoursNeeded] ) )
+
+// ---------- success: period ----------
+MEASURE 'Settings'[Period End] = MAX ( Settings[DataThrough] )
+MEASURE 'Settings'[Period Start] =
+    MAX ( MAX ( Settings[GoLiveDate] ), [Period End] - SELECTEDVALUE ( DimPeriod[PeriodDays], 9999 ) + 1 )
+MEASURE 'Settings'[Selected Success Value] =
+    // number behind the picked measure, for the native "by department" bar chart
+    VAR _s = [Period Start]
+    VAR _e = [Period End]
+    RETURN
+        CALCULATE (
+            SWITCH ( SELECTEDVALUE ( DimSuccessMeasure[MeasureSort], 1 ), 2, [Seen Within Target], 3, [72h Returns], 4, [Left Before Care], 5, [Staffing Coverage], [Time to First Action Min] ),
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= _s && DimDate[Date] <= _e
+        )
+MEASURE 'Settings'[Tile Value] =
+    VAR _s = [Period Start]
+    VAR _e = [Period End]
+    VAR _m = SELECTEDVALUE ( DimSuccessMeasure[MeasureSort], 1 )
+    VAR _v =
+        CALCULATE (
+            SWITCH ( _m, 1, [Time to First Action Min], 2, [Seen Within Target], 3, [72h Returns], 4, [Left Before Care], 5, [Staffing Coverage] ),
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= _s && DimDate[Date] <= _e
+        )
+    RETURN
+        SWITCH (
+            TRUE (),
+            _m = 6, "Pending",
+            ISBLANK ( _v ), "-",
+            _m = 1 && _v < 100, FORMAT ( _v, "0" ) & " min",
+            _m = 1, FORMAT ( _v / 60, "0.0" ) & " hr",
+            _v < 0.1, FORMAT ( _v, "0.0%" ),
+            FORMAT ( _v, "0%" )
+        )
+MEASURE 'Settings'[Tile Detail] =
+    VAR _s = [Period Start]
+    VAR _e = [Period End]
+    VAR _m = SELECTEDVALUE ( DimSuccessMeasure[MeasureSort], 1 )
+    RETURN
+        CALCULATE (
+            SWITCH (
+                _m,
+                1, "median · " & FORMAT ( [Seen P1-P3], "#,0" ) & " P1-P3 patients",
+                2, FORMAT ( SUM ( FactVisit[MetTarget] ), "#,0" ) & " of " & FORMAT ( [Patients Seen], "#,0" ) & " patients seen",
+                3, FORMAT ( SUM ( FactVisit[ReturnedWithin72h] ), "#,0" ) & " of " & FORMAT ( [Return Base], "#,0" ) & " patients came back",
+                4, FORMAT ( SUM ( FactVisit[LeftBeforeCare] ), "#,0" ) & " of " & FORMAT ( [Visits], "#,0" ) & " visits",
+                5, FORMAT ( SUM ( FactStaffing[RNHoursWorked] ), "#,0" ) & " RN hours worked ÷ " & FORMAT ( SUM ( FactStaffing[RNHoursNeeded] ), "#,0" ) & " needed",
+                "survey source to be confirmed"
+            ),
+            REMOVEFILTERS ( DimDate ),
+            DimDate[Date] >= _s && DimDate[Date] <= _e
+        )
+
+// ---------- HTML: page titles ----------
+MEASURE 'Settings'[HTML Triage Header] =
+    VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _dept = SELECTEDVALUE ( DimDepartment[DepartmentName], "all departments" )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A'><div style='font-size:28px;font-weight:600;line-height:1.1'>Triage board</div>"
+            & "<div style='font-size:12px;color:#565D7E;margin-top:4px'>" & _area & ", " & _dept & ". Snapshot " & FORMAT ( MAX ( Settings[RefreshedAt] ), "ddd m/d/yyyy h:nn AM/PM" ) & "</div></div>"
+MEASURE 'Settings'[HTML Team Header] =
+    VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _dept = SELECTEDVALUE ( DimDepartment[DepartmentName], "all departments" )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A'><div style='font-size:28px;font-weight:600;line-height:1.1'>Team load</div>"
+            & "<div style='font-size:12px;color:#565D7E;margin-top:4px'>" & _area & ", " & _dept & ". Snapshot " & FORMAT ( MAX ( Settings[RefreshedAt] ), "ddd m/d/yyyy h:nn AM/PM" ) & "</div></div>"
+MEASURE 'Settings'[HTML Success Header] =
+    VAR _area = SELECTEDVALUE ( DimDepartment[Area], "All areas" )
+    VAR _dept = SELECTEDVALUE ( DimDepartment[DepartmentName], "all departments" )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A'><div style='font-size:28px;font-weight:600;line-height:1.1'>Success measures</div>"
+            & "<div style='font-size:12px;color:#565D7E;margin-top:4px'>" & _area & ", " & _dept & ". Data through " & FORMAT ( MAX ( Settings[DataThrough] ), "m/d/yyyy" ) & "</div></div>"
+
+// ---------- HTML: triage board ----------
+MEASURE 'Settings'[HTML KPI Band] =
+    VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _n = CALCULATE ( [Patients], DimDepartment[Area] = _area ) + 0
+    VAR _od = CALCULATE ( [Overdue Actions], DimDepartment[Area] = _area ) + 0
+    VAR _per = CALCULATE ( [Patients per Nurse], DimDepartment[Area] = _area ) + 0
+    VAR _w = CALCULATE ( [Longest Wait Min], DimDepartment[Area] = _area ) + 0
+    VAR _wt = SWITCH ( TRUE (), _w < 100, FORMAT ( _w, "0" ) & " min", _w < 2880, FORMAT ( _w / 60, "0.0" ) & " hr", FORMAT ( _w / 1440, "0.0" ) & " days" )
+    VAR _cell = "<div style='flex:1;padding:12px 18px;border-left:1px solid #DDE3F5'><div style='font-size:12px;color:#565D7E'>"
+    VAR _mid = "</div><div style='font-size:30px;font-weight:600;line-height:1.15;color:"
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A;display:flex;background:#F1F4FE;border-radius:12px;overflow:hidden'>"
+            & _cell & "Patients in queue" & _mid & "#14193A'>" & FORMAT ( _n, "#,0" ) & "</div></div>"
+            & _cell & "Overdue actions" & _mid & "#C2331B'>" & FORMAT ( _od, "#,0" ) & "</div></div>"
+            & _cell & "Patients per nurse" & _mid & "#14193A'>" & FORMAT ( _per, "0.0" ) & "</div></div>"
+            & _cell & "Longest in queue" & _mid & "#14193A'>" & _wt & "</div></div></div>"
+MEASURE 'Settings'[HTML Triage Board] =
+    VAR _ar = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _lanes = CALCULATETABLE ( DimPriority, REMOVEFILTERS ( DimPriority ), DimPriority[Area] = _ar )
+    VAR _base =
+        ADDCOLUMNS (
+            FILTER ( FactQueue, RELATED ( DimDepartment[Area] ) = _ar ),
+            "@k", RELATED ( DimPriority[PriorityNo] ) * 1000000 + FactQueue[MinutesToDue],
+            "@nurse", RELATED ( DimNurse[NurseName] ),
+            "@dept", RELATED ( DimDepartment[DepartmentName] )
+        )
+    VAR _ranked =
+        ADDCOLUMNS (
+            _base,
+            "@r",
+                VAR _k = [@k]
+                VAR _v = FactQueue[VisitNo]
+                RETURN
+                    COUNTROWS ( FILTER ( _base, [@k] < _k || ( [@k] = _k && FactQueue[VisitNo] < _v ) ) ) + 1
+        )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A;font-size:12px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:start'>"
+            & CONCATENATEX (
+                _lanes,
+                VAR _pk = DimPriority[PriorityKey]
+                VAR _ink = IF ( DimPriority[PriorityNo] <= 2, "#FFFFFF", "#14193A" )
+                VAR _lane = FILTER ( _ranked, FactQueue[PriorityKey] = _pk )
+                VAR _n = COUNTROWS ( _lane ) + 0
+                VAR _od = SUMX ( _lane, FactQueue[IsOverdue] ) + 0
+                VAR _pool = _lane
+                VAR _more = _n - MIN ( 4, COUNTROWS ( _pool ) + 0 )
+                RETURN
+                    "<div style='background:#F1F4FE;border-radius:12px;overflow:hidden;padding-bottom:8px'><div style='background:" & DimPriority[ColorHex] & ";color:" & _ink & ";padding:10px 12px;margin-bottom:8px'>"
+                        & "<div style='display:flex;justify-content:space-between;align-items:baseline;font-size:13px;font-weight:600'>" & DimPriority[PriorityLabel] & " " & DimPriority[PriorityName]
+                        & "<span style='font-size:24px;line-height:1'>" & FORMAT ( _n, "0" ) & "</span></div>" & FORMAT ( _od, "0" ) & " overdue</div>"
+                        & CONCATENATEX (
+                            TOPN ( 4, _pool, [@r], ASC ),
+                            VAR _d = FactQueue[MinutesToDue]
+                            VAR _a = ABS ( _d )
+                            VAR _t = SWITCH ( TRUE (), _a < 100, FORMAT ( _a, "0" ) & " min", _a < 2880, FORMAT ( _a / 60, "0.0" ) & " hr", FORMAT ( _a / 1440, "0.0" ) & " days" )
+                            RETURN
+                                "<div style='background:" & IF ( _d < 0, "#FDECE8;border:1px solid #F0B9AD", "#FFFFFF;border:1px solid #DDE3F5" ) & ";border-radius:8px;margin:0 8px 8px;padding:9px 10px'>"
+                                    & "<div style='display:flex;justify-content:space-between;font-weight:600;margin-bottom:3px'><span>"
+                                    & IF ( [@r] <= 10, "<span style='background:#14193A;color:#FFFFFF;border-radius:99px;font-size:11px;padding:1px 6px'>" & FORMAT ( [@r], "0" ) & "</span> " )
+                                    & FactQueue[VisitNo] & "</span><span style='color:" & IF ( _d < 0, "#C2331B", "#14193A" ) & "'>" & SWITCH ( TRUE (), _d < 0, _t & " late", _d = 0, "now", _t ) & "</span></div>"
+                                    & "<div style='font-size:14px;font-weight:600'>" & FactQueue[Reason] & "</div>" & FactQueue[NextAction]
+                                    & "<div style='color:#565D7E'>" & [@nurse] & " · " & [@dept] & "<br>" & FactQueue[Status] & ", age " & FactQueue[AgeBand] & "</div></div>",
+                            "",
+                            [@r], ASC
+                        )
+                        & IF ( _more > 0, "<div style='color:#565D7E;padding:0 12px'>" & FORMAT ( _more, "0" ) & " more in the table view</div>", IF ( _n = 0, "<div style='color:#565D7E;padding:0 12px'>No patients right now</div>" ) )
+                        & "</div>",
+                "",
+                DimPriority[PriorityNo], ASC
+            ) & "</div>"
+MEASURE 'Settings'[HTML Next 10 Board] =
+    VAR _ar = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _lanes = CALCULATETABLE ( DimPriority, REMOVEFILTERS ( DimPriority ), DimPriority[Area] = _ar )
+    VAR _base =
+        ADDCOLUMNS (
+            FILTER ( FactQueue, RELATED ( DimDepartment[Area] ) = _ar ),
+            "@k", RELATED ( DimPriority[PriorityNo] ) * 1000000 + FactQueue[MinutesToDue],
+            "@nurse", RELATED ( DimNurse[NurseName] ),
+            "@dept", RELATED ( DimDepartment[DepartmentName] )
+        )
+    VAR _ranked =
+        ADDCOLUMNS (
+            _base,
+            "@r",
+                VAR _k = [@k]
+                VAR _v = FactQueue[VisitNo]
+                RETURN
+                    COUNTROWS ( FILTER ( _base, [@k] < _k || ( [@k] = _k && FactQueue[VisitNo] < _v ) ) ) + 1
+        )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A;font-size:12px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:start'>"
+            & CONCATENATEX (
+                _lanes,
+                VAR _pk = DimPriority[PriorityKey]
+                VAR _ink = IF ( DimPriority[PriorityNo] <= 2, "#FFFFFF", "#14193A" )
+                VAR _lane = FILTER ( _ranked, FactQueue[PriorityKey] = _pk )
+                VAR _n = COUNTROWS ( _lane ) + 0
+                VAR _od = SUMX ( _lane, FactQueue[IsOverdue] ) + 0
+                VAR _pool = FILTER ( _lane, [@r] <= 10 )
+                VAR _more = _n - MIN ( 10, COUNTROWS ( _pool ) + 0 )
+                RETURN
+                    "<div style='background:#F1F4FE;border-radius:12px;overflow:hidden;padding-bottom:8px'><div style='background:" & DimPriority[ColorHex] & ";color:" & _ink & ";padding:10px 12px;margin-bottom:8px'>"
+                        & "<div style='display:flex;justify-content:space-between;align-items:baseline;font-size:13px;font-weight:600'>" & DimPriority[PriorityLabel] & " " & DimPriority[PriorityName]
+                        & "<span style='font-size:24px;line-height:1'>" & FORMAT ( _n, "0" ) & "</span></div>" & FORMAT ( _od, "0" ) & " overdue</div>"
+                        & CONCATENATEX (
+                            TOPN ( 10, _pool, [@r], ASC ),
+                            VAR _d = FactQueue[MinutesToDue]
+                            VAR _a = ABS ( _d )
+                            VAR _t = SWITCH ( TRUE (), _a < 100, FORMAT ( _a, "0" ) & " min", _a < 2880, FORMAT ( _a / 60, "0.0" ) & " hr", FORMAT ( _a / 1440, "0.0" ) & " days" )
+                            RETURN
+                                "<div style='background:" & IF ( _d < 0, "#FDECE8;border:1px solid #F0B9AD", "#FFFFFF;border:1px solid #DDE3F5" ) & ";border-radius:8px;margin:0 8px 8px;padding:9px 10px'>"
+                                    & "<div style='display:flex;justify-content:space-between;font-weight:600;margin-bottom:3px'><span>"
+                                    & IF ( [@r] <= 10, "<span style='background:#14193A;color:#FFFFFF;border-radius:99px;font-size:11px;padding:1px 6px'>" & FORMAT ( [@r], "0" ) & "</span> " )
+                                    & FactQueue[VisitNo] & "</span><span style='color:" & IF ( _d < 0, "#C2331B", "#14193A" ) & "'>" & SWITCH ( TRUE (), _d < 0, _t & " late", _d = 0, "now", _t ) & "</span></div>"
+                                    & "<div style='font-size:14px;font-weight:600'>" & FactQueue[Reason] & "</div>" & FactQueue[NextAction]
+                                    & "<div style='color:#565D7E'>" & [@nurse] & " · " & [@dept] & "<br>" & FactQueue[Status] & ", age " & FactQueue[AgeBand] & "</div></div>",
+                            "",
+                            [@r], ASC
+                        )
+                        & IF ( _more > 0, "<div style='color:#565D7E;padding:0 12px'>" & FORMAT ( _more, "0" ) & " more in the table view</div>", IF ( _n = 0, "<div style='color:#565D7E;padding:0 12px'>No patients right now</div>" ) )
+                        & "</div>",
+                "",
+                DimPriority[PriorityNo], ASC
+            ) & "</div>"
+
+// table view, styled like the mockup
+MEASURE 'Settings'[HTML Queue Table] =
+VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+VAR _base =
+    ADDCOLUMNS (
+        FILTER ( FactQueue, RELATED ( DimDepartment[Area] ) = _area ),
+        "@k", RELATED ( DimPriority[PriorityNo] ) * 1000000 + FactQueue[MinutesToDue],
+        "@no", RELATED ( DimPriority[PriorityNo] ),
+        "@label", RELATED ( DimPriority[PriorityLabel] ),
+        "@hex", RELATED ( DimPriority[ColorHex] ),
+        "@dept", RELATED ( DimDepartment[DepartmentName] ),
+        "@nurse", RELATED ( DimNurse[NurseName] )
+    )
+VAR _ranked =
+    ADDCOLUMNS (
+        _base,
+        "@r",
+            VAR _k = [@k]
+            VAR _v = FactQueue[VisitNo]
+            RETURN
+                COUNTROWS ( FILTER ( _base, [@k] < _k || ( [@k] = _k && FactQueue[VisitNo] < _v ) ) ) + 1
+    )
+VAR _thL = "<th style='position:sticky;top:0;background:#FFFFFF;padding:8px;border-bottom:2px solid #172A6E;color:#565D7E;font-weight:600;white-space:nowrap;text-align:left'>"
+VAR _thR = "<th style='position:sticky;top:0;background:#FFFFFF;padding:8px;border-bottom:2px solid #172A6E;color:#565D7E;font-weight:600;white-space:nowrap;text-align:right'>"
+RETURN
+    IF (
+        ISEMPTY ( _base ),
+        "<div style='font-family:Segoe UI,sans-serif;font-size:13px;color:#565D7E;padding:16px'>No patients for this selection.</div>",
+        "<table style='width:100%;border-collapse:collapse;font-family:Segoe UI,sans-serif;font-size:12px;color:#14193A'><thead><tr>"
+            & _thR & "#</th>"
+            & _thL & "Priority</th>"
+            & _thL & "Visit</th>"
+            & _thL & "Reason</th>"
+            & _thL & "Next action</th>"
+            & _thR & "Due</th>"
+            & _thL & "Status</th>"
+            & _thR & "In queue</th>"
+            & _thL & "Department</th>"
+            & _thL & "Nurse</th>"
+            & "</tr></thead><tbody>"
+            & CONCATENATEX (
+                _ranked,
+                VAR _d = FactQueue[MinutesToDue]
+                VAR _a = ABS ( _d )
+                VAR _t = SWITCH ( TRUE (), _a < 100, FORMAT ( _a, "0" ) & " min", _a < 2880, FORMAT ( _a / 60, "0.0" ) & " hr", FORMAT ( _a / 1440, "0.0" ) & " days" )
+                VAR _due = SWITCH ( TRUE (), _d < 0, "overdue " & _t, _d = 0, "due now", "due in " & _t )
+                VAR _dueColor = IF ( _d < 0, "#C2331B", "#14193A" )
+                VAR _q = FactQueue[MinutesInQueue]
+                VAR _inQueue = SWITCH ( TRUE (), _q < 100, FORMAT ( _q, "0" ) & " min", _q < 2880, FORMAT ( _q / 60, "0.0" ) & " hr", FORMAT ( _q / 1440, "0.0" ) & " days" )
+                VAR _ink = IF ( [@no] <= 2, "#FFFFFF", "#14193A" )
+                RETURN
+                    "<tr>" & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;text-align:right'>" & FORMAT ( [@r], "0" ) & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5'><span style='display:inline-block;border-radius:5px;padding:1px 8px;font-size:11px;font-weight:600;background:" & [@hex] & ";color:" & _ink & "'>" & [@label] & "</span></td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;white-space:nowrap'>" & FactQueue[VisitNo] & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5'>" & FactQueue[Reason] & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5'>" & FactQueue[NextAction] & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;text-align:right;white-space:nowrap;color:" & _dueColor & "'>" & _due & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5'>" & FactQueue[Status] & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;text-align:right;white-space:nowrap'>" & _inQueue & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;white-space:nowrap'>" & [@dept] & "</td>"
+                    & "<td style='padding:9px 8px;border-bottom:1px solid #DDE3F5;white-space:nowrap'>" & [@nurse] & "</td>"
+                    & "</tr>",
+                "",
+                [@r], ASC
+            ) & "</tbody></table>"
+    )
+
+// ---------- HTML: team load ----------
+MEASURE 'Settings'[HTML Department Tiles] =
+    VAR _ar = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    VAR _deps = CALCULATETABLE ( DimDepartment, REMOVEFILTERS ( DimDepartment ), DimDepartment[Area] = _ar )
+    VAR _lanes = CALCULATETABLE ( DimPriority, REMOVEFILTERS ( DimPriority ), DimPriority[Area] = _ar )
+    RETURN
+        "<div style='font-family:Segoe UI,sans-serif;color:#14193A;display:flex;gap:10px'>"
+            & CONCATENATEX (
+                _deps,
+                "<div style='flex:1;background:#F1F4FE;border-radius:12px;padding:12px 14px'><b>" & DimDepartment[DepartmentName] & "</b>"
+                    & "<div style='font-size:28px;font-weight:600;line-height:1.2'>" & FORMAT ( [Patients] + 0, "0" ) & "</div>"
+                    & "<div style='font-size:12px;color:#565D7E'><span style='color:#C2331B'>" & FORMAT ( [Overdue Actions] + 0, "0" ) & " overdue</span>, " & FORMAT ( [Patients per Nurse] + 0, "0.0" ) & " per nurse</div>"
+                    & "<div style='display:flex;gap:2px;height:10px;margin-top:8px'>"
+                    & CONCATENATEX ( _lanes, "<div style='border-radius:2px;flex:" & FORMAT ( [Patients] + 0, "0" ) & ";background:" & DimPriority[ColorHex] & "'></div>", "", DimPriority[PriorityNo], ASC )
+                    & "</div></div>",
+                "",
+                DimDepartment[DepartmentKey], ASC
+            ) & "</div>"
+MEASURE 'Settings'[HTML Nurse Load] =
+    // one block per patient, coral outline = overdue
+    VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+    RETURN
+    "<div style='font-family:Segoe UI,sans-serif;color:#14193A;font-size:13px'>"
+        & CONCATENATEX (
+            FILTER ( CALCULATETABLE ( VALUES ( DimNurse[NurseName] ), DimDepartment[Area] = _area ), NOT ISBLANK ( [Patients] ) ),
+            "<div style='display:flex;align-items:center;gap:8px;border-bottom:1px solid #DDE3F5;padding:5px 0'><b style='width:76px'>" & DimNurse[NurseName] & "</b><div style='flex:1;display:flex;flex-wrap:wrap;gap:4px'>"
+                & CONCATENATEX (
+                    CALCULATETABLE ( FactQueue ),
+                    "<div title='" & FactQueue[VisitNo] & ": " & FactQueue[Reason] & "' style='width:27px;height:25px;line-height:25px;text-align:center;border-radius:5px;font-size:11px;font-weight:600;background:" & RELATED ( DimPriority[ColorHex] )
+                        & ";color:" & IF ( RELATED ( DimPriority[PriorityNo] ) <= 2, "#FFFFFF", "#14193A" ) & IF ( FactQueue[IsOverdue] = 1, ";box-shadow:inset 0 0 0 2px #FFFFFF,0 0 0 2px #C2331B" ) & "'>" & RELATED ( DimPriority[PriorityLabel] ) & "</div>",
+                    "",
+                    RELATED ( DimPriority[PriorityNo] ), ASC,
+                    FactQueue[MinutesToDue], ASC
+                ) & "</div><b>" & FORMAT ( [Patients], "0" ) & "</b></div>",
+            "",
+            [Patients], DESC,
+            DimNurse[NurseName], ASC
+        ) & "</div>"
+
+MEASURE 'Settings'[HTML Waiting Status] =
+VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+VAR _rows =
+    CALCULATETABLE (
+        FILTER (
+            ADDCOLUMNS ( VALUES ( FactQueue[Status] ), "@n", [Patients] + 0, "@o", [Overdue Actions] + 0 ),
+            [@n] > 0
+        ),
+        DimDepartment[Area] = _area
+    )
+VAR _max = MAXX ( _rows, [@n] )
+VAR _dot = "<span style='display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-2px;background:"
+RETURN
+    "<div style='font-family:Segoe UI,sans-serif;font-size:13px;color:#14193A'><div style='font-size:15px;font-weight:600'>Where patients are waiting</div>"
+        & "<div style='font-size:12px;color:#565D7E;margin:6px 0 10px'>" & _dot & "#C2331B'></span>Overdue&nbsp;&nbsp;&nbsp;" & _dot & "#A9BDF3'></span>On time</div>"
+        & CONCATENATEX (
+            _rows,
+            VAR _on = [@n] - [@o]
+            RETURN
+                "<div style='margin-bottom:12px'><div style='display:flex;justify-content:space-between'><span>" & FactQueue[Status] & "</span><b>" & FORMAT ( [@n], "0" ) & "</b></div>"
+                    & "<div style='display:flex;gap:2px;height:14px;margin-top:4px'>"
+                    & IF ( [@o] > 0, "<div title='" & FORMAT ( [@o], "0" ) & " overdue' style='border-radius:3px;background:#C2331B;width:" & FORMAT ( DIVIDE ( [@o], _max ) * 100, "0.0", "en-US" ) & "%'></div>" )
+                    & IF ( _on > 0, "<div title='" & FORMAT ( _on, "0" ) & " on time' style='border-radius:3px;background:#A9BDF3;width:" & FORMAT ( DIVIDE ( _on, _max ) * 100, "0.0", "en-US" ) & "%'></div>" )
+                    & "</div></div>",
+            "",
+            [@n], DESC,
+            FactQueue[Status], ASC
+        ) & "</div>"
+
+// ---------- HTML: success ----------
+MEASURE 'Settings'[HTML Success Hero] =
+    VAR _s = [Period Start]
+    VAR _e = [Period End]
+    VAR _m0 = SELECTEDVALUE ( DimSuccessMeasure[MeasureSort], 1 )
+    VAR _m = IF ( _m0 = 6, 1, _m0 )
+    VAR _nm = SWITCH ( _m, 1, "Time to first action", 2, "Seen within target", 3, "72-hour returns", 4, "Left before care", 5, "Staffing coverage" )
+    VAR _pts =
+        FILTER (
+            ADDCOLUMNS (
+                CALCULATETABLE ( VALUES ( DimDate[Date] ), REMOVEFILTERS ( DimDate ), DimDate[Date] >= _s && DimDate[Date] <= _e ),
+                "@v",
+                    VAR _d = DimDate[Date]
+                    RETURN
+                        CALCULATE (
+                            SWITCH ( _m, 1, [Time to First Action Min], 2, [Seen Within Target], 3, [72h Returns], 4, [Left Before Care], 5, [Staffing Coverage] ),
+                            REMOVEFILTERS ( DimDate ),
+                            DimDate[Date] > _d - 7 && DimDate[Date] <= _d
+                        )
+            ),
+            NOT ISBLANK ( [@v] )
+        )
+    VAR _mx = MAXX ( _pts, [@v] ) * 1.1
+    VAR _span = MAX ( 1, INT ( _e - _s ) )
+    VAR _d1 = MAXX ( _pts, DimDate[Date] )
+    VAR _x1 = FORMAT ( 56 + INT ( _d1 - _s ) / _span * 612, "0.0", "en-US" )
+    VAR _lastv = MAXX ( FILTER ( _pts, DimDate[Date] = _d1 ), [@v] )
+    VAR _line =
+        CONCATENATEX (
+            _pts,
+            FORMAT ( 56 + INT ( DimDate[Date] - _s ) / _span * 612, "0.0", "en-US" ) & "," & FORMAT ( 262 - DIVIDE ( [@v], _mx ) * 238, "0.0", "en-US" ),
+            " ",
+            DimDate[Date], ASC
+        )
+    VAR _grid =
+        CONCATENATEX (
+            { 0, 0.5, 1 },
+            VAR _f = [Value]
+            VAR _y = FORMAT ( 262 - _f * 238, "0", "en-US" )
+            VAR _lb = IF ( _m = 1, IF ( _mx < 100, FORMAT ( _f * _mx, "0" ) & " min", FORMAT ( _f * _mx / 60, "0.0" ) & " hr" ), FORMAT ( _f * _mx, IF ( _mx < 0.1, "0.0%", "0%" ) ) )
+            RETURN
+                "<line x1='56' x2='668' y1='" & _y & "' y2='" & _y & "' stroke='#3D51A0'/><text x='48' y='" & _y & "' dy='4' text-anchor='end' font-size='12' fill='#D9E2FB'>" & _lb & "</text>"
+        )
+    VAR _hits =
+        CONCATENATEX (
+            _pts,
+            "<circle r='7' fill='transparent' cx='" & FORMAT ( 56 + INT ( DimDate[Date] - _s ) / _span * 612, "0.0", "en-US" ) & "' cy='" & FORMAT ( 262 - DIVIDE ( [@v], _mx ) * 238, "0.0", "en-US" ) & "'><title>"
+                & FORMAT ( DimDate[Date], "m/d" ) & ": " & IF ( _m = 1, FORMAT ( [@v], "#,0" ) & " min", FORMAT ( [@v], "0.0%" ) ) & "</title></circle>"
+        )
+    VAR _shown = IF ( _m = 1, IF ( _lastv < 100, FORMAT ( _lastv, "0" ) & " min", FORMAT ( _lastv / 60, "0.0" ) & " hr" ), FORMAT ( _lastv, "0.0%" ) )
+    RETURN
+        IF (
+            ISEMPTY ( _pts ),
+            "<div style='font-family:Segoe UI,sans-serif;color:#565D7E;padding:16px'>No data for this selection.</div>",
+            "<div style='font-family:Segoe UI,sans-serif;background:#172A6E;color:#FFFFFF;border-radius:14px;padding:18px 20px 12px;height:436px;box-sizing:border-box;display:flex;flex-direction:column'><div style='font-size:15px;font-weight:600'>" & _nm & "</div>"
+                & "<div style='font-size:52px;font-weight:600;line-height:1.1'>" & IF ( _m0 = 6, CALCULATE ( [Tile Value], REMOVEFILTERS ( DimSuccessMeasure ) ), [Tile Value] ) & "</div>"
+                & "<div style='font-size:12px;color:#D9E2FB'>" & FORMAT ( _s, "m/d" ) & " to " & FORMAT ( _e, "m/d" ) & ". Line is rolling 7 days, latest " & _shown & "</div>"
+                & "<svg style='display:block;flex:1;min-height:0' viewBox='0 0 690 300' width='100%' preserveAspectRatio='xMidYMax meet'>" & _grid
+                & "<polyline fill='none' stroke='#FFFFFF' stroke-width='2.5' stroke-linejoin='round' points='" & _line & "'/>"
+                & "<circle r='4.5' fill='#FFFFFF' stroke='#172A6E' stroke-width='2' cx='" & _x1 & "' cy='" & FORMAT ( 262 - DIVIDE ( _lastv, _mx ) * 238, "0.0", "en-US" ) & "'/>"
+                & "<text x='56' y='284' font-size='12' fill='#D9E2FB'>" & FORMAT ( _s, "m/d" ) & "</text><text x='668' y='284' text-anchor='end' font-size='12' fill='#D9E2FB'>" & FORMAT ( _e, "m/d" ) & "</text>"
+                & _hits & "</svg></div>"
+        )
+
+MEASURE 'Settings'[HTML Success by Department] =
+VAR _area = SELECTEDVALUE ( DimDepartment[Area], "Emergency" )
+VAR _m0 = SELECTEDVALUE ( DimSuccessMeasure[MeasureSort], 1 )
+VAR _m = IF ( _m0 = 6, 1, _m0 )
+VAR _name = SWITCH ( _m, 1, "Time to first action", 2, "Seen within target", 3, "72-hour returns", 4, "Left before care", 5, "Staffing coverage" )
+VAR _picked = VALUES ( DimDepartment[DepartmentName] )
+VAR _rows =
+    CALCULATETABLE (
+        ADDCOLUMNS ( VALUES ( DimDepartment[DepartmentName] ), "@v", [Selected Success Value] ),
+        REMOVEFILTERS ( DimDepartment ),
+        REMOVEFILTERS ( DimNurse[NurseName] ),
+        DimDepartment[Area] = _area
+    )
+VAR _max = MAXX ( _rows, [@v] )
+RETURN
+    "<div style='font-family:Segoe UI,sans-serif;font-size:13px;color:#14193A'><div style='font-size:15px;font-weight:600;margin-bottom:8px'>" & _name & " by department</div>"
+        & CONCATENATEX (
+            _rows,
+            VAR _x = [@v]
+            VAR _txt =
+                SWITCH (
+                    TRUE (),
+                    ISBLANK ( _x ), "-",
+                    _m = 1 && _x < 100, FORMAT ( _x, "0" ) & " min",
+                    _m = 1, FORMAT ( _x / 60, "0.0" ) & " hr",
+                    _x < 0.1, FORMAT ( _x, "0.0%" ),
+                    FORMAT ( _x, "0%" )
+                )
+            VAR _color = IF ( DimDepartment[DepartmentName] IN _picked, "#2F55C7", "#A9BDF3" )
+            RETURN
+                "<div style='display:flex;align-items:center;gap:10px;padding:5px 0'><span style='width:120px'>" & DimDepartment[DepartmentName] & "</span>"
+                    & "<div style='flex:1;background:#F1F4FE;border-radius:4px'><div style='height:18px;border-radius:4px;background:" & _color & ";width:" & FORMAT ( DIVIDE ( _x, _max, 0 ) * 100, "0.0", "en-US" ) & "%'></div></div>"
+                    & "<b style='width:64px;text-align:right'>" & _txt & "</b></div>",
+            "",
+            [@v], DESC,
+            DimDepartment[DepartmentName], ASC
+        ) & "</div>"
+
+// ---------- compare with the Checks sheet ----------
+EVALUATE
+SUMMARIZECOLUMNS (
+    DimDepartment[Area],
+    "Patients", [Patients],
+    "Overdue", [Overdue Actions],
+    "First action min", [Time to First Action Min],
+    "Within target", [Seen Within Target],
+    "72h returns", [72h Returns],
+    "Left before care", [Left Before Care],
+    "Staffing", [Staffing Coverage],
+    "Visits", [Visits]
+)

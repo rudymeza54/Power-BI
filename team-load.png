@@ -1,0 +1,5 @@
+# Office and Power BI temp files
+~$*
+*.tmp
+.DS_Store
+Thumbs.db

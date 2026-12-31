@@ -1,0 +1,24 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "data": {"name": "dataset"},
+  "width": 180,
+  "height": 32,
+  "padding": 1,
+  "autosize": "none",
+  "transform": [
+    {"calculate": "indexof(['Emergency', 'Clinics'], datum['Area'])", "as": "i"},
+    {"calculate": "0 + datum.i * 90", "as": "x1"},
+    {"calculate": "datum.x1 + 90", "as": "x2"},
+    {"calculate": "datum.x1 + 45", "as": "xm"},
+    {"calculate": "0", "as": "y1"},
+    {"calculate": "32", "as": "y2"},
+    {"calculate": "16", "as": "ym"},
+    {"calculate": "datum['__selected__'] === 'on' || (datum['__selected__'] !== 'off' && datum.i === 0)", "as": "on"}
+  ],
+  "layer": [
+    {"data": {"values": [{}]}, "transform": [], "mark": {"type": "rect", "cornerRadius": 8, "fill": "#172A6E", "stroke": "#6F82C6", "strokeWidth": 1}, "encoding": {"x": {"value": 0}, "x2": {"value": 180}, "y": {"value": 0}, "y2": {"value": 32}}},
+    {"mark": {"type": "rect", "cornerRadius": 7, "cursor": "pointer"}, "encoding": {"x": {"field": "x1", "type": "quantitative", "scale": {"domain": [0, 180], "nice": false, "zero": false}, "axis": null}, "x2": {"field": "x2"}, "y": {"field": "y1", "type": "quantitative", "scale": {"domain": [0, 32], "nice": false, "zero": false}, "axis": null}, "y2": {"field": "y2"}, "fill": {"condition": {"test": "datum.on", "value": "#FFFFFF"}, "value": "transparent"}}},
+    {"mark": {"type": "text", "fontSize": 12, "fontWeight": 600, "cursor": "pointer", "baseline": "middle"}, "encoding": {"x": {"field": "xm", "type": "quantitative", "scale": {"domain": [0, 180], "nice": false, "zero": false}, "axis": null}, "y": {"field": "ym", "type": "quantitative", "scale": {"domain": [0, 32], "nice": false, "zero": false}, "axis": null}, "text": {"field": "Area"}, "color": {"condition": {"test": "datum.on", "value": "#172A6E"}, "value": "#FFFFFF"}}}
+  ],
+  "config": {"font": "Segoe UI", "background": null, "view": {"stroke": null}}
+}
