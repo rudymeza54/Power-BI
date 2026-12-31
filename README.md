@@ -2,9 +2,9 @@
 
 A Power BI report that shows nurses and charge nurses who needs attention next, across an emergency department and outpatient clinics.
 
-![Walkthrough of the three pages](docs/demo.gif)
+![Walkthrough of the three pages](demo.gif)
 
-*Recorded from the browser mockup in this repo. [Watch the full-size video](docs/demo.mp4).*
+*Recorded from the browser mockup in this repo. [Watch the full-size video](demo.mp4).*
 
 > All data is synthetic. There are no real patients, nurses or visits. This is a design demo and is not for clinical use.
 
@@ -21,18 +21,18 @@ A Power BI report that shows nurses and charge nurses who needs attention next, 
 ### Triage board
 One lane per priority. The next 10 patients are numbered in working order, and overdue actions are marked in coral. The view switches between everyone, the next 10 and a table.
 
-![Triage board](docs/images/triage-board.png)
-![Table view](docs/images/triage-table.png)
+![Triage board](triage-board.png)
+![Table view](triage-table.png)
 
 ### Team load
 Each block is one patient assigned to a nurse, and a coral outline means overdue. Department tiles and a waiting-status chart show where work is building up.
 
-![Team load](docs/images/team-load.png)
+![Team load](team-load.png)
 
 ### Success
 Click a measure to change the trend and the department comparison. Periods are the last 7 days, the last 30 days and since go-live.
 
-![Success](docs/images/success.png)
+![Success](success.png)
 
 ## How it works
 
@@ -68,25 +68,27 @@ erDiagram
 
 ## Try it
 
-**In a browser:** download the repo and open `mockup/index.html`. Nothing to install.
+**In a browser:** download the repo and open `index.html`. Nothing to install.
 
 **In Power BI Desktop:**
 
-1. Load `data/nursing_raq_synthetic_data.xlsx`, all tables from `FactQueue` to `Settings`.
+1. Load `nursing_raq_synthetic_data.xlsx`, all tables from `FactQueue` to `Settings`.
 2. Create the relationships shown above. Set the date columns to Date.
-3. Create the `DimView` table. The formula is in the notes at the top of `powerbi/nursing_raq_measures.dax`.
+3. Create the `DimView` table. The formula is in the notes at the top of `nursing_raq_measures.dax`.
 4. Paste that file into DAX query view, run it, and choose "Update model with changes".
-5. Import `powerbi/nursing_raq_theme.json`, then add the HTML Content and Deneb visuals. The page map is at the top of the DAX file.
+5. Import `nursing_raq_theme.json`, then add the HTML Content and Deneb visuals. The page map is at the top of the DAX file.
 6. Compare the results with the `Checks` sheet in the workbook.
 
 ## Files
 
-```
-data/       Synthetic dataset with a Checks sheet for reconciling totals
-mockup/     Interactive browser version
-powerbi/    DAX measures, theme and Deneb specs
-docs/       Demo video and screenshots
-```
+| File | What it is |
+|---|---|
+| `nursing_raq_synthetic_data.xlsx` | Synthetic dataset with a Checks sheet for reconciling totals |
+| `index.html` | Interactive browser version |
+| `nursing_raq_measures.dax` | DAX measures and page map |
+| `nursing_raq_theme.json` | Power BI theme |
+| `deneb_*.vl.json` | Deneb specs for the buttons and measure tiles |
+| `demo.gif`, `demo.mp4` | Walkthrough |
 
 ## Limits
 
